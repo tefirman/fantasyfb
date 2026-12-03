@@ -360,10 +360,17 @@ def _num(v) -> float:
     return float(v) if v not in (None, "", "-") else 0.0
 
 
-def starter_receptions(lg, team_key: str, week: int) -> tuple[float, float]:
-    """(points scored, receptions) summed over a team's starters that week,
-    from Yahoo's per-player weekly stats. Bench/IR players don't score, so
-    they're excluded."""
+# Scoring rules added in 2026, as Yahoo stat display name -> points per unit.
+# Confirmed against the league settings (stat modifiers) for 2025 vs 2026:
+# these are the only two changes. TFL is a team-defense stat (the DEF slot).
+# Removing them from a team's score gives its standard (2025-rules) score.
+NEW_2026_SCORING = {"Rec": 0.5, "TFL": 0.5}
+
+
+def starter_stat_totals(lg, team_key: str, week: int) -> dict:
+    """Points scored plus the totals of each newly scored stat, summed over a
+    team's starters that week, from Yahoo's per-player weekly stats.
+    Bench/IR players don't score, so they're excluded."""
     for attempt in range(4):
         try:
             roster = lg.to_team(team_key).roster(week=week)
@@ -374,16 +381,18 @@ def starter_receptions(lg, team_key: str, week: int) -> tuple[float, float]:
             if attempt == 3:
                 raise
             time.sleep(15 * (attempt + 1))
-    points = sum(_num(st.get("total_points")) for st in stats)
-    receptions = sum(_num(st.get("Rec")) for st in stats)
-    return points, receptions
+    totals = {"points": sum(_num(st.get("total_points")) for st in stats)}
+    for stat in NEW_2026_SCORING:
+        totals[stat] = sum(_num(st.get(stat)) for st in stats)
+    return totals
 
 
 def add_standard_points(client: YahooFantasyClient, h2h_df: pd.DataFrame) -> pd.DataFrame:
     """Add winner_std_points / loser_std_points: every score expressed in
     standard (0 PPR) terms. Seasons before the half PPR switch are already
-    standard; for later seasons, subtract 0.5 per reception by that team's
-    starters. Each team-week is reconciled against the scoreboard total
+    standard; for later seasons, subtract the 2026 scoring additions
+    (NEW_2026_SCORING: 0.5 per reception, 0.5 per team-defense tackle for
+    loss) from that team's starters. Each team-week is reconciled against the scoreboard total
     (starters' points must sum to it); a mismatch (e.g. a stat correction or
     a roster the API can't replay) leaves that side NaN so the game is left
     out of the normalized records instead of publishing a wrong number."""
@@ -391,25 +400,28 @@ def add_standard_points(client: YahooFantasyClient, h2h_df: pd.DataFrame) -> pd.
     df["winner_std_points"] = df["winner_points"]
     df["loser_std_points"] = df["loser_points"]
     leagues = {}
-    # Finished weeks never change, so keep each team-week's (points, receptions)
+    # Finished weeks never change, so keep each team-week's points and new-stat totals
     # on disk and a rerun only fetches weeks it hasn't seen (gitignored).
-    cache_path = "notes/std_points_cache.json"
+    cache_path = "notes/std_points_cache_v2.json"
     cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
     for i, r in df[df["season"].astype(int) >= HALF_PPR_START_SEASON].iterrows():
         lg = leagues.setdefault(r["league_id"], client.gm.to_league(r["league_id"]))
         for side in ("winner", "loser"):
             ckey = f"{r[f'{side}_key']}|{r['week']}"
             if ckey not in cache:
-                cache[ckey] = list(starter_receptions(lg, r[f"{side}_key"], int(r["week"])))
+                cache[ckey] = starter_stat_totals(lg, r[f"{side}_key"], int(r["week"]))
                 with open(cache_path, "w") as f:
                     json.dump(cache, f)
-            points, receptions = cache[ckey]
+                time.sleep(0.5)
+            totals = cache[ckey]
+            points = totals["points"]
+            removed = sum(value * totals[stat] for stat, value in NEW_2026_SCORING.items())
             if abs(points - r[f"{side}_points"]) > 0.05:
                 print(f"  WARNING: {r['season']} wk {r['week']} {r[f'{side}_key']}: starters sum to "
                       f"{points:.2f} but scoreboard says {r[f'{side}_points']:.2f}; excluded from normalized records")
                 df.loc[i, f"{side}_std_points"] = float("nan")
             else:
-                df.loc[i, f"{side}_std_points"] = round(points - 0.5 * receptions, 2)
+                df.loc[i, f"{side}_std_points"] = round(points - removed, 2)
     return df
 
 
