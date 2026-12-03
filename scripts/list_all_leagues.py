@@ -24,10 +24,16 @@ Run from the fantasyfb repo root:
 
 Outputs (gitignored -- contain full names/records for a private league):
     notes/head_to_head_2003plus.json
-    notes/scoring_records_2003plus.json
+    notes/head_to_head_since_2026.json   (additive 2026+ wins/losses for the site's roster/heatmap)
+    notes/scoring_records_2003plus.json  (all scores in standard scoring; 2026+ converted from half PPR)
+
+Also keeps gitignored caches (notes/scoreboard_cache/, notes/std_points_cache.json)
+so reruns only refetch the current season from Yahoo.
 """
 
 import json
+import os
+import time
 
 import pandas as pd
 import yahoo_fantasy_api as yfa
@@ -80,6 +86,15 @@ MANUAL_MANAGER_OVERRIDES = {
     ("222.l.42158", "1"): "Marc G",   # 2009 "Coming from Behind"
     ("222.l.42158", "7"): "Kyle Stokes",  # 2009 "Fuck FantasyFootball"
     ("222.l.42158", "2"): "Connor",   # 2009 "Short Bus All-stars"
+    # Connor's pre-2021 teams, which Yahoo now returns as "--hidden--" (they
+    # were named in the 2026-07-22 export). Pinned for the seasons that export
+    # attributed to him; 2015-2016 ("Benjamin Button Hook", same team name as
+    # 2017) and 2018 are probably his too but weren't confirmed, so they stay
+    # hidden.
+    ("199.l.39983", "9"): "Connor",   # 2008 "6 to Midnight"
+    ("371.l.132322", "3"): "Connor",  # 2017 "Benjamin Button Hook"
+    ("390.l.57622", "12"): "Connor",  # 2019 "Kiss'in Cousins"
+    ("399.l.57631", "7"): "Connor",   # 2020 "Shoulda Kept Keepers"
     # Tentative: fits Luke's known gap (only missing year in his 2010+ span)
     # and "Rookie of the year" is a plausible name for an actual rookie
     # manager's first season -- not confirmed like the others above.
@@ -227,13 +242,25 @@ def head_to_head(client: YahooFantasyClient, df: pd.DataFrame, chain_id: str, mi
     chain = df[(df["chain_id"] == chain_id) & (df["season"].astype(int) >= int(min_season))]
 
     rows = []
+    current_season = chain["season"].astype(int).max()
+    os.makedirs("notes/scoreboard_cache", exist_ok=True)
     for _, row in chain.iterrows():
-        lg = client.gm.to_league(row["league_id"])
-        settings = lg.settings()
-        playoff_start_week = int(settings["playoff_start_week"])
-        weeks = ",".join(str(w) for w in range(1, playoff_start_week))
-
-        raw = lg.yhandler.get_scoreboard_raw(row["league_id"], week=weeks)
+        # A finished season's scoreboard never changes, so cache it (gitignored)
+        # and spare Yahoo the requests on every rerun; the current season is
+        # always refetched.
+        cache_file = f"notes/scoreboard_cache/{row['league_id']}.json"
+        if int(row["season"]) < current_season and os.path.exists(cache_file):
+            cached = json.load(open(cache_file))
+            playoff_start_week, raw = cached["playoff_start_week"], cached["raw"]
+        else:
+            lg = client.gm.to_league(row["league_id"])
+            playoff_start_week = int(lg.settings()["playoff_start_week"])
+            weeks = ",".join(str(w) for w in range(1, playoff_start_week))
+            raw = lg.yhandler.get_scoreboard_raw(row["league_id"], week=weeks)
+            if int(row["season"]) < current_season:
+                with open(cache_file, "w") as f:
+                    json.dump({"playoff_start_week": playoff_start_week, "raw": raw}, f)
+            time.sleep(1)
         scoreboard = raw["fantasy_content"]["league"][1]["scoreboard"]
         for week_key, week_block in scoreboard.items():
             if week_key == "week":
@@ -242,8 +269,9 @@ def head_to_head(client: YahooFantasyClient, df: pd.DataFrame, chain_id: str, mi
                 if m_key == "count":
                     continue
                 matchup = m_block["matchup"]
-                if matchup.get("is_tied") == 1 or not matchup.get("winner_team_key"):
-                    continue
+                tie = matchup.get("is_tied") == 1
+                if not tie and not matchup.get("winner_team_key"):
+                    continue  # not played yet
 
                 teams = matchup["0"]["teams"]
                 team_a, team_a_stats = teams["0"]["team"][0], teams["0"]["team"][1]
@@ -254,16 +282,27 @@ def head_to_head(client: YahooFantasyClient, df: pd.DataFrame, chain_id: str, mi
                 points_a = float(team_a_stats["team_points"]["total"])
                 points_b = float(team_b_stats["team_points"]["total"])
 
-                winner = mgr_a["nickname"] if matchup["winner_team_key"] == key_a else mgr_b["nickname"]
+                # A tie has no winner: team A fills the "winner" slot and the
+                # row is flagged so win/loss and margin consumers skip it, while
+                # points and season-total consumers still count both scores.
+                winner = mgr_a["nickname"] if tie or matchup["winner_team_key"] == key_a else mgr_b["nickname"]
                 loser = mgr_b["nickname"] if winner == mgr_a["nickname"] else mgr_a["nickname"]
                 winner_points = points_a if winner == mgr_a["nickname"] else points_b
                 loser_points = points_b if winner == mgr_a["nickname"] else points_a
+                key_b = [v["team_key"] for v in team_b if "team_key" in v][0]
+                winner_key = key_a if tie else matchup["winner_team_key"]
+                loser_key = key_b if winner_key == key_a else key_a
                 rows.append((
-                    row["season"], matchup["week"], winner, loser, winner_points, loser_points
+                    row["season"], matchup["week"], winner, loser, winner_points, loser_points,
+                    playoff_start_week - 1, row["league_id"], winner_key, loser_key, tie,
                 ))
 
     return pd.DataFrame(
-        rows, columns=["season", "week", "winner", "loser", "winner_points", "loser_points"]
+        rows,
+        columns=[
+            "season", "week", "winner", "loser", "winner_points", "loser_points", "reg_weeks",
+            "league_id", "winner_key", "loser_key", "tie",
+        ],
     )
 
 
@@ -272,7 +311,7 @@ def head_to_head_win_pct(h2h_df: pd.DataFrame) -> pd.DataFrame:
     manager). Only counts matchups where both sides are known -- a cell needs
     both a row-manager and a column-manager identity to mean anything.
     """
-    known = h2h_df[(h2h_df["winner"] != "--hidden--") & (h2h_df["loser"] != "--hidden--")]
+    known = h2h_df[(h2h_df["winner"] != "--hidden--") & (h2h_df["loser"] != "--hidden--") & ~h2h_df["tie"]]
     managers = sorted(set(known["winner"]) | set(known["loser"]))
     grid = pd.DataFrame(index=managers, columns=managers, dtype=float)
 
@@ -301,14 +340,86 @@ def games_long(h2h_df: pd.DataFrame) -> pd.DataFrame:
     2 hidden-team opponents in an otherwise-full 14-game season would only
     get 12 games counted, making a normal season look like a scoring low).
     """
-    winners = h2h_df.rename(columns={"winner": "manager", "winner_points": "points"})[
+    winners = h2h_df.rename(columns={"winner": "manager", "winner_std_points": "points"})[
         ["season", "week", "manager", "points"]
     ]
-    losers = h2h_df.rename(columns={"loser": "manager", "loser_points": "points"})[
+    losers = h2h_df.rename(columns={"loser": "manager", "loser_std_points": "points"})[
         ["season", "week", "manager", "points"]
     ]
     games = pd.concat([winners, losers], ignore_index=True)
-    return games[games["manager"] != "--hidden--"].reset_index(drop=True)
+    return games[(games["manager"] != "--hidden--")].reset_index(drop=True)
+
+
+# The league switched from standard (0 PPR) to half PPR in 2026 (by-laws,
+# Rule Change #2). Half PPR inflates every score, so records are kept
+# separately for each era rather than mixed together.
+HALF_PPR_START_SEASON = 2026
+
+
+def _num(v) -> float:
+    return float(v) if v not in (None, "", "-") else 0.0
+
+
+def starter_receptions(lg, team_key: str, week: int) -> tuple[float, float]:
+    """(points scored, receptions) summed over a team's starters that week,
+    from Yahoo's per-player weekly stats. Bench/IR players don't score, so
+    they're excluded."""
+    for attempt in range(4):
+        try:
+            roster = lg.to_team(team_key).roster(week=week)
+            starters = [p for p in roster if p["selected_position"] not in ("BN", "IR", "IR+")]
+            stats = lg.player_stats([p["player_id"] for p in starters], "week", week=week)
+            break
+        except RuntimeError:  # Yahoo answers "Request denied" when it rate-limits
+            if attempt == 3:
+                raise
+            time.sleep(15 * (attempt + 1))
+    points = sum(_num(st.get("total_points")) for st in stats)
+    receptions = sum(_num(st.get("Rec")) for st in stats)
+    return points, receptions
+
+
+def add_standard_points(client: YahooFantasyClient, h2h_df: pd.DataFrame) -> pd.DataFrame:
+    """Add winner_std_points / loser_std_points: every score expressed in
+    standard (0 PPR) terms. Seasons before the half PPR switch are already
+    standard; for later seasons, subtract 0.5 per reception by that team's
+    starters. Each team-week is reconciled against the scoreboard total
+    (starters' points must sum to it); a mismatch (e.g. a stat correction or
+    a roster the API can't replay) leaves that side NaN so the game is left
+    out of the normalized records instead of publishing a wrong number."""
+    df = h2h_df.copy()
+    df["winner_std_points"] = df["winner_points"]
+    df["loser_std_points"] = df["loser_points"]
+    leagues = {}
+    # Finished weeks never change, so keep each team-week's (points, receptions)
+    # on disk and a rerun only fetches weeks it hasn't seen (gitignored).
+    cache_path = "notes/std_points_cache.json"
+    cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
+    for i, r in df[df["season"].astype(int) >= HALF_PPR_START_SEASON].iterrows():
+        lg = leagues.setdefault(r["league_id"], client.gm.to_league(r["league_id"]))
+        for side in ("winner", "loser"):
+            ckey = f"{r[f'{side}_key']}|{r['week']}"
+            if ckey not in cache:
+                cache[ckey] = list(starter_receptions(lg, r[f"{side}_key"], int(r["week"])))
+                with open(cache_path, "w") as f:
+                    json.dump(cache, f)
+            points, receptions = cache[ckey]
+            if abs(points - r[f"{side}_points"]) > 0.05:
+                print(f"  WARNING: {r['season']} wk {r['week']} {r[f'{side}_key']}: starters sum to "
+                      f"{points:.2f} but scoreboard says {r[f'{side}_points']:.2f}; excluded from normalized records")
+                df.loc[i, f"{side}_std_points"] = float("nan")
+            else:
+                df.loc[i, f"{side}_std_points"] = round(points - 0.5 * receptions, 2)
+    return df
+
+
+def completed_seasons(h2h_df: pd.DataFrame) -> set:
+    """Seasons whose whole regular season has been played, i.e. the number of
+    distinct weeks with a decided matchup reaches the league's regular-season
+    length. Used so a season in progress can't pollute season-total records
+    (a partial total would always look like a "season low")."""
+    played = h2h_df.groupby("season").agg(weeks=("week", "nunique"), needed=("reg_weeks", "max"))
+    return set(played.index[played["weeks"] >= played["needed"]])
 
 
 def scoring_records(h2h_df: pd.DataFrame, top_n: int = 5) -> dict:
@@ -322,16 +433,39 @@ def scoring_records(h2h_df: pd.DataFrame, top_n: int = 5) -> dict:
     """
     games = games_long(h2h_df)
 
-    single_game_high = games.nlargest(top_n, "points")
-    single_game_low = games.nsmallest(top_n, "points")
+    single_game_high = games.dropna(subset=["points"]).nlargest(top_n, "points")
+    single_game_low = games.dropna(subset=["points"]).nsmallest(top_n, "points")
 
-    season_totals = games.groupby(["manager", "season"])["points"].sum().reset_index()
+    done = completed_seasons(h2h_df)
+    # A game with an unreconciled normalized score (NaN) would understate a
+    # season, so season-level records skip any manager-season missing one.
+    bad = games[games["points"].isna()][["manager", "season"]].drop_duplicates()
+    ok = games.merge(bad, on=["manager", "season"], how="left", indicator=True)
+    ok = ok[ok["_merge"] == "left_only"].drop(columns="_merge")
+    season_totals = ok.groupby(["manager", "season"])["points"].agg(["sum", "mean", "count"]).reset_index()
+    season_totals = season_totals.rename(columns={"sum": "points", "mean": "ppg", "count": "games"})
+    season_totals["in_progress"] = ~season_totals["season"].isin(done)
+    reg_weeks = h2h_df.groupby("season")["reg_weeks"].max()
+    season_totals["reg_weeks"] = season_totals["season"].map(reg_weeks)
+    # In-progress seasons count toward the highs and the per-game records
+    # (flagged on the page), but not the lowest season *total*: a partial
+    # total is low only because the season isn't over.
     season_high = season_totals.nlargest(top_n, "points")
-    season_low = season_totals.nsmallest(top_n, "points")
+    season_low = season_totals[~season_totals["in_progress"]].nsmallest(top_n, "points")
+    season_ppg = season_totals
 
-    known = h2h_df[(h2h_df["winner"] != "--hidden--") & (h2h_df["loser"] != "--hidden--")]
-    margins = known.copy()
-    margins["margin"] = margins["winner_points"] - margins["loser_points"]
+    known = h2h_df[(h2h_df["winner"] != "--hidden--") & (h2h_df["loser"] != "--hidden--") & ~h2h_df["tie"]]
+    # Both matchup records compare standard-equivalent scores. For a 2026+
+    # game the standard-scoring winner can differ from the real winner, so
+    # each row is oriented by the standard score (higher side listed first);
+    # a game level on standard points has no winner and is left out.
+    margins = known.dropna(subset=["winner_std_points", "loser_std_points"]).copy()
+    flip = margins["winner_std_points"] < margins["loser_std_points"]
+    for a, b in (("winner", "loser"), ("winner_std_points", "loser_std_points")):
+        margins.loc[flip, [a, b]] = margins.loc[flip, [b, a]].values
+    margins["margin"] = margins["winner_std_points"] - margins["loser_std_points"]
+    margins["flipped"] = flip
+    margins = margins[margins["margin"] > 0]
     biggest_blowouts = margins.nlargest(top_n, "margin")
     closest_games = margins.nsmallest(top_n, "margin")
 
@@ -340,6 +474,8 @@ def scoring_records(h2h_df: pd.DataFrame, top_n: int = 5) -> dict:
         "single_game_low": single_game_low,
         "season_high": season_high,
         "season_low": season_low,
+        "season_ppg_high": season_ppg.nlargest(top_n, "ppg"),
+        "season_ppg_low": season_ppg.nsmallest(top_n, "ppg"),
         "biggest_blowouts": biggest_blowouts,
         "closest_games": closest_games,
     }
@@ -373,10 +509,13 @@ if __name__ == "__main__":
 
     print("\nBuilding head-to-head records (2003-present, regular season only)...")
     h2h_df = head_to_head(yahoo_client, leagues_df, MARINERS_CHAIN_ID, min_season="2003")
+    print(f"\nNormalizing {HALF_PPR_START_SEASON}+ scores to standard (0 PPR) scoring...")
+    h2h_df = add_standard_points(yahoo_client, h2h_df)
 
     print("\nCareer regular-season record, 2003-present:")
-    wins = h2h_df["winner"].value_counts()
-    losses = h2h_df["loser"].value_counts()
+    decided = h2h_df[~h2h_df["tie"]]  # ties count toward neither wins nor losses
+    wins = decided["winner"].value_counts()
+    losses = decided["loser"].value_counts()
     career = pd.DataFrame({"wins": wins, "losses": losses}).fillna(0).astype(int)
     career["win_pct"] = (100 * career["wins"] / (career["wins"] + career["losses"])).round(1)
     print(career.sort_values("win_pct", ascending=False).to_string())
@@ -398,6 +537,7 @@ if __name__ == "__main__":
 
     known_h2h_df = roster_h2h_df[
         (roster_h2h_df["winner"] != "--hidden--") & (roster_h2h_df["loser"] != "--hidden--")
+        & ~roster_h2h_df["tie"]
     ]
 
     # Export for the heatmap artifact: career record + per-pair win/loss counts.
@@ -431,6 +571,32 @@ if __name__ == "__main__":
         json.dump(export, f, indent=2)
     print("\nExported notes/head_to_head_2003plus.json for the heatmap artifact.")
 
+    # The Managers page keeps a "through 2025" career/heatmap base (Yahoo now
+    # hides some managers' older teams, so the full-history export above can't
+    # simply replace it). This file holds only the seasons since the base, as
+    # additive wins/losses, for merging into that base.
+    since = roster_h2h_df[roster_h2h_df["season"].astype(int) >= HALF_PPR_START_SEASON]
+    since_known = known_h2h_df[known_h2h_df["season"].astype(int) >= HALF_PPR_START_SEASON]
+    delta_career = [
+        {"manager": DISPLAY_NAMES[m],
+         "wins": int((since_known["winner"] == m).sum()),
+         "losses": int((since_known["loser"] == m).sum())}
+        for m in DISPLAY_NAMES
+    ]
+    delta_cells = []
+    for row_mgr in DISPLAY_NAMES:
+        for col_mgr in DISPLAY_NAMES:
+            if row_mgr == col_mgr:
+                continue
+            w = int(((since_known["winner"] == row_mgr) & (since_known["loser"] == col_mgr)).sum())
+            l = int(((since_known["winner"] == col_mgr) & (since_known["loser"] == row_mgr)).sum())
+            if w + l:
+                delta_cells.append({"row": DISPLAY_NAMES[row_mgr], "col": DISPLAY_NAMES[col_mgr], "wins": w, "losses": l})
+    with open("notes/head_to_head_since_2026.json", "w") as f:
+        json.dump({"since": HALF_PPR_START_SEASON, "through_week": int(since["week"].astype(int).max()),
+                   "career": delta_career, "cells": delta_cells}, f, indent=1)
+    print("Exported notes/head_to_head_since_2026.json (additive 2026+ results).")
+
     print("\nScoring records, 2003-present (regular season only):")
     # Pass roster_h2h_df (not known_h2h_df) -- single-game/season-total
     # records only need one side to be a roster manager (see games_long), so
@@ -443,7 +609,7 @@ if __name__ == "__main__":
         print(f"\n{label}:")
         print(rec_df.to_string(index=False))
 
-    def record_rows(rec_df: pd.DataFrame, kind: str) -> list[dict]:
+    def record_rows(rec_df: pd.DataFrame, kind: str, std: bool = False) -> list[dict]:
         # records was built from roster_h2h_df, which already collapses any
         # non-roster manager to "--hidden--" (dropped upstream), so every row
         # here should have a DISPLAY_NAMES entry -- these checks are just a
@@ -453,21 +619,34 @@ if __name__ == "__main__":
             for _, r in rec_df.iterrows():
                 if r["manager"] not in DISPLAY_NAMES:
                     continue
-                out.append({"manager": DISPLAY_NAMES[r["manager"]], "season": r["season"], "week": r["week"], "points": round(r["points"], 2)})
+                out.append({"manager": DISPLAY_NAMES[r["manager"]], "season": r["season"], "week": r["week"], "points": round(r["points"], 2),
+                            "adjusted": int(r["season"]) >= HALF_PPR_START_SEASON})
         elif kind == "season_total":
             for _, r in rec_df.iterrows():
                 if r["manager"] not in DISPLAY_NAMES:
                     continue
-                out.append({"manager": DISPLAY_NAMES[r["manager"]], "season": r["season"], "points": round(r["points"], 2)})
+                out.append({"manager": DISPLAY_NAMES[r["manager"]], "season": r["season"], "points": round(r["points"], 2),
+                            "adjusted": int(r["season"]) >= HALF_PPR_START_SEASON,
+                            "in_progress": bool(r["in_progress"]), "games": int(r["games"]), "reg_weeks": int(r["reg_weeks"])})
+        elif kind == "season_ppg":
+            for _, r in rec_df.iterrows():
+                if r["manager"] not in DISPLAY_NAMES:
+                    continue
+                out.append({"manager": DISPLAY_NAMES[r["manager"]], "season": r["season"], "ppg": round(r["ppg"], 2),
+                            "adjusted": int(r["season"]) >= HALF_PPR_START_SEASON,
+                            "in_progress": bool(r["in_progress"]), "games": int(r["games"]), "reg_weeks": int(r["reg_weeks"])})
         elif kind == "matchup":
+            wcol, lcol = ("winner_std_points", "loser_std_points") if std else ("winner_points", "loser_points")
             for _, r in rec_df.iterrows():
                 if r["winner"] not in DISPLAY_NAMES or r["loser"] not in DISPLAY_NAMES:
                     continue
                 out.append({
                     "season": r["season"], "week": r["week"],
-                    "winner": DISPLAY_NAMES[r["winner"]], "winner_points": round(r["winner_points"], 2),
-                    "loser": DISPLAY_NAMES[r["loser"]], "loser_points": round(r["loser_points"], 2),
+                    "winner": DISPLAY_NAMES[r["winner"]], "winner_points": round(r[wcol], 2),
+                    "loser": DISPLAY_NAMES[r["loser"]], "loser_points": round(r[lcol], 2),
                     "margin": round(r["margin"], 2),
+                    "adjusted": std and int(r["season"]) >= HALF_PPR_START_SEASON,
+                    "flipped": bool(std and r.get("flipped", False)),
                 })
         return out
 
@@ -476,8 +655,10 @@ if __name__ == "__main__":
         "single_game_low": record_rows(records["single_game_low"], "single_game"),
         "season_high": record_rows(records["season_high"], "season_total"),
         "season_low": record_rows(records["season_low"], "season_total"),
-        "biggest_blowouts": record_rows(records["biggest_blowouts"], "matchup"),
-        "closest_games": record_rows(records["closest_games"], "matchup"),
+        "season_ppg_high": record_rows(records["season_ppg_high"], "season_ppg"),
+        "season_ppg_low": record_rows(records["season_ppg_low"], "season_ppg"),
+        "biggest_blowouts": record_rows(records["biggest_blowouts"], "matchup", std=True),
+        "closest_games": record_rows(records["closest_games"], "matchup", std=True),
     }
     with open("notes/scoring_records_2003plus.json", "w") as f:
         json.dump(records_export, f, indent=2)
