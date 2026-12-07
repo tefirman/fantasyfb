@@ -37,6 +37,27 @@ class RunOptions:
     platform: str = "sleeper"  # "sleeper" or "yahoo"
 
 
+# Leagues that get the Many Mile consolation bracket (see fantasyfb's
+# ``many_mile`` setting) without having to ask for it: the app has no option
+# for it, so it only ever turns on for these. Matched by name, since a Yahoo
+# league's id changes every season.
+MANY_MILE_LEAGUES = frozenset({"mariners fans anonymous"})
+
+
+def wants_many_mile(league_name, num_teams: int, num_playoff_teams: int) -> bool:
+    """Whether a Yahoo league gets the Many Mile bracket.
+
+    It has to be one of ``MANY_MILE_LEAGUES`` and have the layout the bracket
+    is defined for (12 teams, 6 playoff teams), so a league that changed shape
+    runs normally instead of failing.
+    """
+    return (
+        str(league_name or "").strip().lower() in MANY_MILE_LEAGUES
+        and num_teams == 12
+        and num_playoff_teams == 6
+    )
+
+
 def _default_league_factory(opts: RunOptions, auth=None):
     # Imported lazily so the web app starts (and its tests run) without
     # paying for the full package import up front.
@@ -49,9 +70,19 @@ def _default_league_factory(opts: RunOptions, auth=None):
         # not hang the only worker.
         client = YahooFantasyClient(oauth=auth, max_query_tries=3, retry_wait=5)
         client.connect_to_league(opts.season, opts.team)
-        return League(
+        league = League(
             name=opts.team, season=opts.season, num_sims=opts.sims, client=client
         )
+        try:
+            league_name = client.lg.settings().get("name")
+        except Exception:
+            # Cosmetic extra: never let it fail a run.
+            league_name = None
+        if wants_many_mile(
+            league_name, len(league.teams), league.settings["num_playoff_teams"]
+        ):
+            league.settings["many_mile"] = True
+        return league
 
     return League(
         name=opts.team,

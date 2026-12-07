@@ -7,6 +7,7 @@ for rosters, standings, schedule, and analysis results.
 
 import pandas as pd
 from typing import Optional
+from xlsxwriter.utility import xl_col_to_name
 
 
 class FantasyExcelExporter:
@@ -237,6 +238,21 @@ class FantasyExcelExporter:
                 "max_color": "#3CB371",
             },
         )
+
+        # Many Mile deltas: being the ultimate loser is the punishment, so a
+        # rise is bad. Found by name, since where it sits varies by sheet.
+        for idx, col in enumerate(df.columns):
+            if col.replace("my_", "").replace("their_", "") == "many_mile":
+                letter = xl_col_to_name(idx)
+                worksheet.conditional_format(
+                    f"{letter}2:{letter}" + str(len(df) + 1),
+                    {
+                        "type": "3_color_scale",
+                        "min_color": "#3CB371",
+                        "mid_color": "#FFD700",
+                        "max_color": "#FF6347",
+                    },
+                )
 
         earnings_col = "O" if sheet_name == "Trades" else "N" if sheet_name in ["Pickups", "Adds"] else "M"
         worksheet.conditional_format(

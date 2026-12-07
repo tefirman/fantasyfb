@@ -212,7 +212,7 @@
       ["Projected wins", fx(st.wins_avg, 1), "± " + fx(st.wins_stdev, 1) + " · " + fx(st.per_game_avg, 1) + " pts/gm"],
       ["Expected payout", "$" + Math.round(num(st.earnings)), "probability-weighted"],
       ["League rank", "#" + rank, "by expected payout"]
-    ].concat(HAS_MM ? [["Lose the Many Mile", pct(st.many_mile), "ultimate loser of the consolation bracket"]] : []);
+    ].concat(HAS_MM ? [["Run the Many Mile", pct(st.many_mile), "ultimate loser of the league"]] : []);
     return '<div class="blueprint" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr))">' + corners() + cells.map(function (o) {
       return '<div style="padding:var(--space-4) var(--space-6);border-right:1px solid var(--color-divider);border-bottom:1px solid var(--color-divider);display:flex;flex-direction:column;gap:2px;margin:0 -1px -1px 0">' +
         '<div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--color-neutral-700)">' + esc(o[0]) + "</div>" +
@@ -439,9 +439,17 @@
   var PICKUP_COLS = SFB ? DELTA_COLS : [ALL_DELTA_COLS[0], ALL_DELTA_COLS[1], ALL_DELTA_COLS[3], ALL_DELTA_COLS[4]];
   var DROP_COLS = SFB ? [DELTA_COLS[1]] : [ALL_DELTA_COLS[1], ALL_DELTA_COLS[3], ALL_DELTA_COLS[4]];
   var EARN_LABEL = SFB ? "Δ 13+ wins" : "Δ Exp. $";
+  // Many Mile deltas, for leagues that opt in: running the Many Mile is the
+  // punishment, so a drop in the odds is the good direction.
+  if (HAS_MM && !SFB) {
+    var MM_COL = ["many_mile", "Δ Many Mile", pp];
+    DELTA_COLS = DELTA_COLS.concat([MM_COL]);
+    PICKUP_COLS = PICKUP_COLS.concat([MM_COL]);
+    DROP_COLS = DROP_COLS.concat([MM_COL]);
+  }
   function dcell(row, col, fmt, bold) {
     var v = num(row[col]);
-    return '<td style="text-align:right;' + (bold ? "font-weight:500;" : "") + "color:" + dc(v) + '">' + fmt(v) + "</td>";
+    return '<td style="text-align:right;' + (bold ? "font-weight:500;" : "") + "color:" + dc(col === "many_mile" ? -v : v) + '">' + fmt(v) + "</td>";
   }
   function posTag(name, key) { var p = byName[name]; return p ? pos(p[key || "position"]) : ""; }
 
