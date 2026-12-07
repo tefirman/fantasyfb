@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Many Mile consolation bracket is back, as an opt-in setting**: the bracket was removed in the simulator cleanup (#17) because it was hardcoded to one league by team name and tangled into the core simulation. It returns as `League(..., many_mile=True)`, a `many_mile` league setting, or `fantasyfb --many-mile`, and applies only to 12-team leagues with 6 playoff teams (anything else raises). The six non-playoff teams play a three-round bracket where the loser of every game advances: seeds 7 and 8 play 10 and 9, the two worst seeds have byes, each bye team then meets a round-1 loser, and the loser of the final is the ultimate loser. `SeasonSimulator._simulate_many_mile` is vectorized across all simulations on the same `_play_matchups` and shared random draws as the playoffs, so it adds a `many_mile` column to the standings (the probability of being the ultimate loser, 0 for playoff teams) and a reversed-color column to the Excel standings sheet. Only team-week scores matter, so real scores from a platform's own consolation bracket lock in through `_lock_completed_weeks` even though its pairings differ; a team the platform has already eliminated has no real score for later weeks and falls back to its projection. There is no payout (`earnings` is unchanged), and the move analysis does not report `many_mile` deltas yet. Tests cover the bracket with zero variance, seeding, byes, probabilities summing to 1, and the settings check.
+
 ## [0.14.0] — 2026-11-28
 
 Recent games now count for more in projections (every projection shifts), in-game live scoring for Sleeper and Yahoo leagues, parameter sweeps in the backtest harness, a playoff mode for the SFB page, and a fix for the daily SFB injury scan missing most hurt players.
