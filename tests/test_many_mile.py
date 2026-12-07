@@ -128,3 +128,23 @@ class TestStandingsColumn:
 
     def test_no_column_when_off(self):
         assert "many_mile" not in _season(False).columns
+
+
+class TestHtmlExport:
+    def test_many_mile_reaches_the_report_data(self, tmp_path):
+        from fantasyfb.io.html_exporter import FantasyHtmlExporter
+
+        standings = pd.DataFrame([
+            dict(team="A", wins_avg=7.0, playoffs=0.4, many_mile=0.25),
+            dict(team="B", wins_avg=5.0, playoffs=0.1, many_mile=0.75),
+        ])
+        exporter = FantasyHtmlExporter(str(tmp_path / "r.html"), week=3, me="A")
+        exporter.export_standings(standings)
+        assert [r["many_mile"] for r in exporter.data["standings"]] == [0.25, 0.75]
+
+    def test_report_data_has_no_many_mile_when_off(self, tmp_path):
+        from fantasyfb.io.html_exporter import FantasyHtmlExporter
+
+        exporter = FantasyHtmlExporter(str(tmp_path / "r.html"), week=3, me="A")
+        exporter.export_standings(pd.DataFrame([dict(team="A", wins_avg=7.0)]))
+        assert "many_mile" not in exporter.data["standings"][0]

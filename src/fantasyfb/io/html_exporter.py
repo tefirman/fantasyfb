@@ -40,7 +40,7 @@ _SCHEDULE_COLS = [
 _STANDINGS_COLS = [
     "team", "wins_avg", "wins_stdev", "points_avg", "points_stdev",
     "per_game_avg", "per_game_stdev", "per_game_fano", "playoffs",
-    "playoff_bye", "winner", "runner_up", "third", "earnings",
+    "playoff_bye", "winner", "runner_up", "third", "earnings", "many_mile",
 ]
 
 

@@ -7,6 +7,9 @@
   var sched = D.schedule || [];
   var stand = D.standings || [];
   var HAS_SCHED = sched.length > 0;
+  // Many Mile (the consolation bracket where the loser advances) is only in the
+  // standings for leagues that opt in.
+  var HAS_MM = stand.some(function (s) { return s.many_mile != null; });
   // Scott Fish Bowl: playoffs are field-wide, so there is no bracket, bye, title
   // or payout. "earnings" in the data is then the chance of reaching 13+ wins.
   var SFB = !!D.sfb;
@@ -209,7 +212,7 @@
       ["Projected wins", fx(st.wins_avg, 1), "± " + fx(st.wins_stdev, 1) + " · " + fx(st.per_game_avg, 1) + " pts/gm"],
       ["Expected payout", "$" + Math.round(num(st.earnings)), "probability-weighted"],
       ["League rank", "#" + rank, "by expected payout"]
-    ];
+    ].concat(HAS_MM ? [["Lose the Many Mile", pct(st.many_mile), "ultimate loser of the consolation bracket"]] : []);
     return '<div class="blueprint" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr))">' + corners() + cells.map(function (o) {
       return '<div style="padding:var(--space-4) var(--space-6);border-right:1px solid var(--color-divider);border-bottom:1px solid var(--color-divider);display:flex;flex-direction:column;gap:2px;margin:0 -1px -1px 0">' +
         '<div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--color-neutral-700)">' + esc(o[0]) + "</div>" +
@@ -296,12 +299,14 @@
         '<td style="text-align:right">' + fx(s.per_game_avg, 1) + "</td>" +
         prob(s.playoffs, "var(--color-accent)") +
         (SFB ? "" : prob(s.playoff_bye, "var(--color-accent)") + prob(s.winner, "var(--color-accent-700)") +
-          '<td style="text-align:right;font-weight:500">$' + fx(s.earnings, 0) + "</td>") + "</tr>";
+          '<td style="text-align:right;font-weight:500">$' + fx(s.earnings, 0) + "</td>") +
+        (HAS_MM ? prob(s.many_mile, "var(--color-accent-2)") : "") + "</tr>";
     }).join("");
     var sb = function (l, k, r) { return sortBtn(l, k, S.sKey, S.sDir, "sort-stand", r); };
     var head = '<th style="width:32px">#</th>' + sb("Team", "team") + (HAS_SCHED ? sb("Record", "record") : "") + sb("Proj. wins", "wins_avg", true) +
       sb("Pts / gm", "per_game_avg", true) + (SFB ? sb("13+ wins", "playoffs") :
-        sb("Playoffs", "playoffs") + sb("First-round bye", "playoff_bye") + sb("Title", "winner") + sb("Exp. $", "earnings", true));
+        sb("Playoffs", "playoffs") + sb("First-round bye", "playoff_bye") + sb("Title", "winner") + sb("Exp. $", "earnings", true)) +
+      (HAS_MM ? sb("Many Mile", "many_mile") : "");
     return '<section style="display:flex;flex-direction:column;gap:var(--space-3)">' +
       '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-4);flex-wrap:wrap"><h3 style="margin:0">Simulated final standings</h3>' +
       '<span style="font-size:13px;color:var(--color-neutral-700)">Click a column to sort · click a team to view it</span></div>' +
