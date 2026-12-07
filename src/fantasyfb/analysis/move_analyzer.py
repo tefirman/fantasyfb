@@ -25,6 +25,17 @@ class MoveAnalyzer:
         """
         self.league = league
 
+    def _result_cols(self, bestball: bool) -> list:
+        """Postseason result columns the simulation reports, which moves are scored on.
+
+        ``many_mile`` is there only when the league opted in and the run isn't
+        best ball, whose simulator has no consolation bracket.
+        """
+        cols = ["winner", "runner_up", "third", "earnings"]
+        if getattr(self.league, "settings", {}).get("many_mile") and not bestball:
+            cols.append("many_mile")
+        return cols
+
     def _sim_session(self, postseason: bool, payouts: list, bestball: bool):
         """Season-simulation session for scoring roster changes (see SeasonSimSession)."""
         if bestball:
@@ -80,7 +91,7 @@ class MoveAnalyzer:
             "playoffs",
             "playoff_bye",
         ] + (
-            ["winner", "runner_up", "third", "earnings"]
+            self._result_cols(bestball)
             if postseason
             else []
         )
@@ -170,7 +181,7 @@ class MoveAnalyzer:
                 "playoffs",
                 "playoff_bye",
             ] + (
-                ["winner", "runner_up", "third", "earnings"]
+                self._result_cols(bestball)
                 if postseason
                 else []
             ):
@@ -232,7 +243,7 @@ class MoveAnalyzer:
             "playoffs",
             "playoff_bye",
         ] + (
-            ["winner", "runner_up", "third", "earnings"]
+            self._result_cols(bestball)
             if postseason
             else []
         )
@@ -284,7 +295,7 @@ class MoveAnalyzer:
                 "playoffs",
                 "playoff_bye",
             ] + (
-                ["winner", "runner_up", "third", "earnings"]
+                self._result_cols(bestball)
                 if postseason
                 else []
             ):
@@ -345,7 +356,7 @@ class MoveAnalyzer:
             "playoffs",
             "playoff_bye",
         ] + (
-            ["winner", "runner_up", "third", "earnings"]
+            self._result_cols(bestball)
             if postseason
             else []
         )
@@ -383,7 +394,7 @@ class MoveAnalyzer:
                 "playoffs",
                 "playoff_bye",
             ] + (
-                ["winner", "runner_up", "third", "earnings"]
+                self._result_cols(bestball)
                 if postseason
                 else []
             ):
@@ -584,7 +595,7 @@ class MoveAnalyzer:
             "per_game_fano",
             "playoffs",
             "playoff_bye",
-        ] + (["winner", "runner_up", "third", "earnings"] if postseason else []):
+        ] + (self._result_cols(bestball) if postseason else []):
             my_added_value[col] -= orig_standings.loc[
                 orig_standings.team == team_name, col
             ].values[0]
@@ -600,7 +611,7 @@ class MoveAnalyzer:
                 "per_game_fano",
                 "playoffs",
                 "playoff_bye",
-            ] + (["winner", "runner_up", "third", "earnings"] if postseason else []):
+            ] + (self._result_cols(bestball) if postseason else []):
                 their_added_value.loc[
                     their_added_value.team == their_team, col
                 ] -= orig_standings.loc[orig_standings.team == their_team, col].values[
@@ -618,7 +629,7 @@ class MoveAnalyzer:
             "per_game_fano",
             "playoffs",
             "playoff_bye",
-        ] + (["winner", "runner_up", "third", "earnings"] if postseason else []):
+        ] + (self._result_cols(bestball) if postseason else []):
             my_added_value = my_added_value.rename(
                 index=str, columns={col: "my_" + col}
             )
@@ -631,6 +642,12 @@ class MoveAnalyzer:
             how="inner",
             on=["player_to_trade_away", "player_to_trade_for"],
         )
+        # Many Mile goes last so it doesn't shift the columns the Excel
+        # exporter formats by position.
+        mile_cols = [c for c in ("my_many_mile", "their_many_mile") if c in added_value.columns]
+        added_value = added_value[
+            [c for c in added_value.columns if c not in mile_cols] + mile_cols
+        ]
         added_value = added_value.sort_values(
             by="my_winner" if postseason else "playoffs", ascending=False
         )

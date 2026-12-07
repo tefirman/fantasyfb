@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from fantasyfb_web import sleeper  # noqa: E402
 from fantasyfb_web.main import create_app  # noqa: E402
-from fantasyfb_web.pipeline import RunOptions, build_report, free_agent_pool, top_free_agents  # noqa: E402
+from fantasyfb_web.pipeline import (  # noqa: E402
+    RunOptions, build_report, free_agent_pool, top_free_agents, wants_many_mile,
+)
 
 LEAGUE_ID = "1367870433398915072"
 SUMMARY = {
@@ -355,3 +357,16 @@ def test_moves_and_rooting_default_on_and_env_turns_them_off(monkeypatch):
     monkeypatch.setenv("FANTASYFB_ENABLE_ROOTING", "0")
     html = page()
     assert 'name="adds"' not in html and 'name="deltas"' not in html
+
+
+@pytest.mark.parametrize("name, teams, playoff_teams, expected", [
+    ("Mariners Fans Anonymous", 12, 6, True),
+    ("  mariners fans anonymous ", 12, 6, True),   # case and spacing don't matter
+    ("Mariners Fan Anonymous but Fun", 12, 6, False),  # a different league
+    ("CHCO Basement Dwellers", 12, 6, False),
+    ("Mariners Fans Anonymous", 10, 6, False),     # the bracket needs 12 teams...
+    ("Mariners Fans Anonymous", 12, 4, False),     # ...and 6 playoff teams
+    (None, 12, 6, False),                          # name lookup failed
+])
+def test_many_mile_is_only_for_the_one_league(name, teams, playoff_teams, expected):
+    assert wants_many_mile(name, teams, playoff_teams) is expected
