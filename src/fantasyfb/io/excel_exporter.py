@@ -66,7 +66,7 @@ class FantasyExcelExporter:
                 "_1", ""
             ).replace("_2", "") in [
                 "playoffs", "playoff_bye", "winner", "runner_up", "third",
-                "pct_rostered"
+                "pct_rostered", "many_mile"
             ]:
                 worksheet.set_column(idx, idx, max_len, self.percent_format)
             else:
@@ -173,6 +173,10 @@ class FantasyExcelExporter:
             "per_game_avg", "per_game_stdev", "per_game_fano", "playoffs",
             "playoff_bye", "winner", "runner_up", "third", "earnings"
         ]
+        # Many Mile is only simulated for leagues that opt in. It goes last so
+        # the positional formatting below stays put.
+        if "many_mile" in standings_df.columns:
+            columns.append("many_mile")
 
         df = standings_df[columns].copy()
         df.to_excel(self.writer, sheet_name="Standings", index=False)
@@ -199,6 +203,18 @@ class FantasyExcelExporter:
                 "max_color": "#3CB371",
             },
         )
+
+        if "many_mile" in df.columns:
+            # Being the ultimate loser is the punishment, so high is bad.
+            worksheet.conditional_format(
+                "O2:O" + str(len(df) + 1),
+                {
+                    "type": "3_color_scale",
+                    "min_color": "#3CB371",
+                    "mid_color": "#FFD700",
+                    "max_color": "#FF6347",
+                },
+            )
 
     def export_analysis(self, data_df: pd.DataFrame, sheet_name: str,
                        freeze_cols: int = 1):

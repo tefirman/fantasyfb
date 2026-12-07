@@ -82,6 +82,7 @@ class League:
         num_teams: int = 12,
         mock_scoring: str = "ppr",
         roster_spots: pd.DataFrame = None,
+        many_mile: bool = None,
     ):
         """
         Initializes a League object using the parameters provided and class functions defined below.
@@ -107,6 +108,10 @@ class League:
                 same schema as League.roster_spots -- base positions plus flex codes W/T, W/R/T,
                 Q/W/R/T, plus BN/IR), only used when platform="generic". Defaults to None, which
                 falls back to the fixed roster shape for mock_scoring (see issue #59).
+            many_mile (bool, optional): simulate the Many Mile consolation bracket, where the six
+                non-playoff teams of a 12-team, 6-playoff-team league advance by losing and the
+                ultimate loser takes the punishment. Overrides the ``many_mile`` league setting;
+                defaults to None, which keeps that setting (off unless a config turns it on).
         """
         self.latest_season = datetime.datetime.now().year - int(datetime.datetime.now().month < 6)
         """ Year of the most recent season """
@@ -151,6 +156,8 @@ class League:
         self.week = week if type(week) == int else self.current_week
         """ Week of interest during the season of interest, defaults to most recent week """
         self.load_settings(bestball)
+        if many_mile is not None:
+            self.settings["many_mile"] = bool(many_mile)
         self.load_fantasy_teams()
         self.schedule_manager = ScheduleManager(
             self.client,
@@ -1031,6 +1038,7 @@ class League:
             'num_teams': len(self.teams),
             'median_win': self.settings.get('median_win', False),
             'playoff_win_threshold': self.settings.get('playoff_win_threshold'),
+            'many_mile': self.settings.get('many_mile', False),
         }
         
         # Use the new SeasonSimulator for regular season AND playoffs
@@ -1164,6 +1172,7 @@ def main():
             refresh=options.refresh_cache,
             live_cache_duration=LIVE_WEEK_CACHE_SECONDS,
         ),
+        many_mile=True if options.many_mile else None,
     )
     # Create exporters for the requested report format(s)
     stem = options.output + "FantasyFootballProjections_{}Week{}{}".format(

@@ -255,6 +255,10 @@ class SeasonSimulator:
                   playoffs" by reaching this many wins. No bracket is
                   simulated, and ``earnings`` becomes that probability so
                   the move analysis still has an objective to rank by.
+                - many_mile: Optional. Also simulate the Many Mile consolation
+                  bracket (see ``_simulate_many_mile``), which adds a
+                  ``many_mile`` column to the standings. Only defined for
+                  12 teams with 6 playoff teams.
             roster_spots: Roster-spots DataFrame (position/count columns) or
                 {slot: count} dict.  Required when ``simulate_season`` is
                 called with ``best_ball=True``.
@@ -265,6 +269,16 @@ class SeasonSimulator:
         required_keys = ['playoff_start_week', 'num_playoff_teams']
         if not all(key in league_settings for key in required_keys):
             raise ValueError(f"league_settings must contain: {required_keys}")
+
+        if league_settings.get('many_mile') and (
+            league_settings['num_playoff_teams'] != 6
+            or league_settings.get('num_teams') != 12
+        ):
+            raise ValueError(
+                "many_mile requires a 12-team league with 6 playoff teams, got "
+                f"num_teams={league_settings.get('num_teams')}, "
+                f"num_playoff_teams={league_settings['num_playoff_teams']}"
+            )
 
     def simulate_season(self,
                        player_projections: pd.DataFrame,
@@ -335,6 +349,10 @@ class SeasonSimulator:
             final_results = self._simulate_playoffs(
                 order, teams, locked_projections, normals
             )
+            if final_results is not None and self.settings.get('many_mile'):
+                final_results['many_mile'] = self._simulate_many_mile(
+                    order, teams, locked_projections, normals
+                )
 
         schedule_results = self._aggregate_schedule_results(
             schedule_with_projections, sim_1, sim_2
@@ -448,6 +466,55 @@ class SeasonSimulator:
             'runners_up': share(runners_up),
             'third_place': share(third_place),
         }
+
+    def _simulate_many_mile(self, order: np.ndarray, teams: np.ndarray,
+                           projections_df: pd.DataFrame,
+                           normals: NormalSource) -> pd.Series:
+        """Simulate the Many Mile consolation bracket for every simulation.
+
+        The six non-playoff teams (seeds 7-12) play a three-round bracket in
+        which the LOSER of every game advances, and the loser of the final
+        is the ultimate loser who takes the punishment. The two worst seeds
+        get byes, mirroring the playoff bracket upside down: in the first
+        round seed 7 meets 10 and seed 8 meets 9, then each bye team (11
+        and 12) meets one of those losers.
+
+        Only the team-week scores matter here, not who the platform paired
+        them with, so real scores from a platform's own consolation bracket
+        lock in through ``_lock_completed_weeks`` like any other game.
+
+        Args:
+            order: ``(num_sims, num_teams)`` team indices, best seed first.
+            teams: Team names, indexed by the values in ``order``.
+            projections_df: Locked team-week projections.
+            normals: Source of standard-normal draws.
+
+        Returns:
+            Series indexed by team with the probability of being the
+            ultimate loser. Playoff teams are 0.
+        """
+        num_sims = order.shape[0]
+        start = self.settings['playoff_start_week']
+        first = self.settings['num_playoff_teams']
+        c = [order[:, first + i] for i in range(6)]
+
+        def params(week):
+            return self._team_week_params(projections_df, week, teams)
+
+        # Round 1: seeds 7v10 and 8v9; the 11 and 12 seeds have byes.
+        (_, l_7_10), (_, l_8_9) = self._play_matchups(
+            [(c[0], c[3]), (c[1], c[2])], *params(start), normals
+        )
+        # Round 2: each bye team meets a round-1 loser.
+        (_, semi_1), (_, semi_2) = self._play_matchups(
+            [(c[4], l_7_10), (c[5], l_8_9)], *params(start + 1), normals
+        )
+        # Final: the loser is the ultimate loser.
+        [(_, ultimate_loser)] = self._play_matchups(
+            [(semi_1, semi_2)], *params(start + 2), normals
+        )
+        counts = np.bincount(ultimate_loser, minlength=len(teams))
+        return pd.Series(counts / num_sims, index=teams)
 
     @staticmethod
     def _team_week_params(projections_df: pd.DataFrame, week: int,
@@ -720,6 +787,10 @@ class SeasonSimulator:
                 standings['third'] * payouts[2] if len(payouts) > 2 else 0
             )
             standings['earnings'] = earnings.round(2)
+            if 'many_mile' in playoff_results:
+                standings['many_mile'] = standings['team'].map(
+                    playoff_results['many_mile']
+                ).fillna(0.0)
         else:
             standings['winner'] = 0.0
             standings['runner_up'] = 0.0

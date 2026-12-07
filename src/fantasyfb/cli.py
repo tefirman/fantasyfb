@@ -69,6 +69,12 @@ def initialize_inputs():
         help="whether to assess the league of interest in the context of bestball (simulates bench contributions better)",
     )
     parser.add_option(
+        "--many-mile",
+        action="store_true",
+        dest="many_mile",
+        help="also simulate the Many Mile consolation bracket (12 teams, 6 playoff teams) and add a many_mile column to the standings",
+    )
+    parser.add_option(
         "--pickups",
         action="store",
         dest="pickups",
