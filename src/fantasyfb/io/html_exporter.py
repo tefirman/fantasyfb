@@ -127,6 +127,7 @@ class FantasyHtmlExporter:
         self.data = {
             "rosters": [], "available": [], "schedule": [], "standings": [],
             "adds": [], "pickups": [], "drops": [], "trades": [], "deltas": [],
+            "bracket": None,
         }
 
     def export_rosters(self, rosters_df: pd.DataFrame):
@@ -143,6 +144,10 @@ class FantasyHtmlExporter:
     def export_schedule(self, schedule_df: pd.DataFrame):
         """Collect the simulated league schedule."""
         self.data["schedule"] = _records(schedule_df, _SCHEDULE_COLS)
+
+    def export_bracket(self, bracket: Optional[dict]):
+        """Collect the playoff bracket setup (``League.playoff_bracket``), or None."""
+        self.data["bracket"] = bracket
 
     def export_standings(self, standings_df: pd.DataFrame):
         """Collect simulated standings."""

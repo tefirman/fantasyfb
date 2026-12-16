@@ -22,9 +22,11 @@
   var ORD = { QB: 0, RB: 1, WR: 2, TE: 3, K: 4, DEF: 5 };
   var FA_LIMIT = 40;
 
-  var TABS = [["week", "My week"], ["stand", "Standings"], ["sched", "Schedule"], ["moves", "Moves"], ["root", "Rooting guide"], ["fa", "Free agents"]]
+  var BR = D.bracket || null;
+  var TABS = [["week", "My week"], ["stand", "Standings"], ["sched", "Schedule"], ["bracket", "Playoffs"], ["moves", "Moves"], ["root", "Rooting guide"], ["fa", "Free agents"]]
     .filter(function (t) {
       if (t[0] === "sched" && !HAS_SCHED) return false;
+      if (t[0] === "bracket" && !(BR && HAS_SCHED && !SFB)) return false;
       if (t[0] === "moves" && !ANALYSES.some(function (k) { return (D[k] || []).length; })) return false;
       if (t[0] === "root" && !(HAS_SCHED && (D.deltas || []).length)) return false;
       return true;
@@ -378,6 +380,124 @@
       (sel ? gameLineups(sel) : '<p style="margin:0;font-size:13px;color:var(--color-neutral-700)">Click a game to see the lineups.</p>') + "</section>";
   }
 
+
+  /* ---------- Playoff brackets ---------- */
+  // Known games only: each round's slots are filled from the schedule, and a
+  // slot whose game isn't on it yet reads as a placeholder ("Winner of 3 v 6").
+  function bracketGame(week, team) {
+    return sched.filter(function (g) { return g.week === week && (g.team_1 === team || g.team_2 === team); })[0];
+  }
+  // The last game among a bracket's teams. A platform may also schedule a
+  // third-place game that week, so prefer the game between the semifinal
+  // winners (or losers, in the Many Mile) once the semifinals are final.
+  function finalGame(week, teams, semiWeek, winnersAdvance) {
+    var inB = sched.filter(function (g) { return g.week === week && teams.indexOf(g.team_1) >= 0 && teams.indexOf(g.team_2) >= 0; });
+    var adv = [];
+    sched.forEach(function (g) {
+      if (g.week !== semiWeek || g.week >= CW || teams.indexOf(g.team_1) < 0 || teams.indexOf(g.team_2) < 0) return;
+      var t1 = (g.win_1 > g.win_2) === winnersAdvance;
+      adv.push(t1 ? g.team_1 : g.team_2);
+    });
+    return inB.filter(function (g) { return adv.indexOf(g.team_1) >= 0 && adv.indexOf(g.team_2) >= 0; })[0] || (adv.length ? undefined : inB[0]);
+  }
+  function bracketBox(g, ph, seedOf) {
+    var tag = function (t) { return (seedOf[t] ? '<span style="color:var(--color-neutral-700);font-size:12px">' + seedOf[t] + "&nbsp;</span>" : "") + esc(t); };
+    if (!g) {
+      return '<div class="card blueprint" style="padding:var(--space-3);gap:4px;border-style:dashed;border-color:var(--color-divider)">' + corners() +
+        '<div style="font-size:13px;color:var(--color-neutral-700)">' + esc(ph[0]) + '</div><div style="font-size:13px;color:var(--color-neutral-700)">' + esc(ph[1]) + "</div></div>";
+    }
+    // Taken before the reorder below: the Schedule tab keys games alphabetically.
+    var key = gameKey(g);
+    if (seedOf[g.team_1] > seedOf[g.team_2]) {
+      // The schedule lists teams alphabetically; a bracket reads better with the better seed on top.
+      g = { week: g.week, team_1: g.team_2, team_2: g.team_1, win_1: g.win_2, win_2: g.win_1,
+            points_avg_1: g.points_avg_2, points_avg_2: g.points_avg_1 };
+    }
+    var past = g.week < CW, mine = g.team_1 === S.team || g.team_2 === S.team;
+    var row = function (t, p, w, lead) {
+      var bold = past ? w : lead;
+      return '<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-3);align-items:baseline;font-weight:' + (bold ? 600 : 400) + '">' +
+        '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + tag(t) + '</span><span style="font-family:var(--font-heading);font-size:18px">' + fx(p, 1) + "</span></div>";
+    };
+    return '<div class="card blueprint" data-action="open-game" data-week="' + g.week + '" data-key="' + esc(key) + '" role="button" tabindex="0" title="See projection details" style="padding:var(--space-3);gap:4px;cursor:pointer;border-color:' + (mine ? "var(--color-accent)" : "var(--color-divider)") + '">' + corners() +
+      row(g.team_1, g.points_avg_1, g.win_1, g.win_1 >= 0.5) + row(g.team_2, g.points_avg_2, g.win_2, g.win_2 > 0.5) +
+      '<div style="font-size:12px;color:var(--color-neutral-700);display:flex;justify-content:space-between"><span>' + (past ? "Final" : "Projected") + "</span>" +
+      (past ? "" : "<span>" + pct(g.win_1) + " / " + pct(g.win_2) + "</span>") + "</div></div>";
+  }
+  function bracketBye(team, seed, why) {
+    return '<div style="padding:var(--space-3);border:1px dashed var(--color-divider);font-size:13px;color:var(--color-neutral-700)">' +
+      '<span style="font-weight:600;color:inherit">' + seed + "&nbsp;" + esc(team) + "</span> · " + esc(why) + "</div>";
+  }
+  // First-round column: each bye on the outside of its half, with the game that
+  // feeds its semifinal next to it. A reseeded bracket doesn't know its halves
+  // until the semifinals are scheduled, so the byes stay together until then.
+  function firstRound(byes, games, pairs, week) {
+    if (BR.reseed) {
+      var semi = bracketGame(week + 1, byes.teams[0]);
+      if (!semi) return byes.html.concat(games);
+      var opp = semi.team_1 === byes.teams[0] ? semi.team_2 : semi.team_1;
+      if (pairs[1].indexOf(opp) >= 0) games = [games[1], games[0]];
+    }
+    return [byes.html[0], games[0], games[1], byes.html[1]];
+  }
+  function bracketView(title, rounds, note) {
+    var cols = rounds.map(function (r) {
+      return '<div style="display:flex;flex-direction:column;gap:var(--space-3);min-width:230px;flex:1">' +
+        '<div class="card-kicker" style="color:var(--color-accent-700)">' + esc(r.name) + (r.week ? " · Week " + r.week : "") + "</div>" +
+        '<div style="display:flex;flex-direction:column;justify-content:space-around;gap:var(--space-4);flex:1">' + r.items.join("") + "</div></div>";
+    }).join("");
+    return '<section style="display:flex;flex-direction:column;gap:var(--space-3)"><h3 style="margin:0">' + esc(title) + "</h3>" +
+      (note ? '<p style="margin:0;font-size:13px;color:var(--color-neutral-700)">' + esc(note) + "</p>" : "") +
+      '<div style="display:flex;gap:var(--space-6);overflow-x:auto;padding-bottom:var(--space-2)">' + cols + "</div></section>";
+  }
+  function tabBracket() {
+    var st = BR.start_week, seeds = BR.seeds, seedOf = {};
+    seeds.forEach(function (t, i) { seedOf[t] = i + 1; });
+    var gm = function (w, t) { return bracketGame(w, t); };
+    var views = [];
+    if (BR.num_playoff_teams === 6) {
+      var s = seeds;
+      var wc = [[s[3], s[4]], [s[2], s[5]]];
+      var round1 = wc.map(function (p) { return bracketBox(gm(st, p[0]), [p[0] + " (" + seedOf[p[0]] + ")", p[1] + " (" + seedOf[p[1]] + ")"], seedOf); });
+      round1 = firstRound({ teams: [s[0], s[1]], html: [bracketBye(s[0], 1, "bye"), bracketBye(s[1], 2, "bye")] }, round1, wc, st);
+      var semiA = gm(st + 1, s[0]), semiB = gm(st + 1, s[1]);
+      var semis = BR.reseed
+        ? [bracketBox(semiA, ["Seed 1 (" + s[0] + ")", "Lowest remaining seed"], seedOf), bracketBox(semiB, ["Seed 2 (" + s[1] + ")", "Other wild card winner"], seedOf)]
+        : [bracketBox(semiA, ["Seed 1 (" + s[0] + ")", "Winner of 4 v 5"], seedOf), bracketBox(semiB, ["Seed 2 (" + s[1] + ")", "Winner of 3 v 6"], seedOf)];
+      var final = bracketBox(finalGame(st + 2, s.slice(0, 6), st + 1, true), ["Winner of semifinal 1", "Winner of semifinal 2"], seedOf);
+      views.push(bracketView("Championship bracket", [
+        { name: "Wild card", week: st, items: round1 },
+        { name: "Semifinals", week: st + 1, items: semis },
+        { name: "Championship", week: st + 2, items: [final] }
+      ]));
+      if (BR.many_mile) {
+        var c = seeds.slice(6, 12);
+        var mp = [[c[0], c[3]], [c[1], c[2]]];
+        var r1 = mp.map(function (p) { return bracketBox(gm(st, p[0]), [p[0] + " (" + seedOf[p[0]] + ")", p[1] + " (" + seedOf[p[1]] + ")"], seedOf); });
+        r1 = firstRound({ teams: [c[4], c[5]], html: [bracketBye(c[4], 11, "bye"), bracketBye(c[5], 12, "bye")] }, r1, mp, st);
+        var r2 = [
+          bracketBox(gm(st + 1, c[4]), [c[4] + " (11)", BR.reseed ? "Other round 1 loser" : "Loser of 7 v 10"], seedOf),
+          bracketBox(gm(st + 1, c[5]), [c[5] + " (12)", BR.reseed ? "Best-seeded round 1 loser" : "Loser of 8 v 9"], seedOf)
+        ];
+        var fin = finalGame(st + 2, c, st + 1, false);
+        views.push(bracketView("Many Mile bracket", [
+          { name: "Round 1", week: st, items: r1 },
+          { name: "Round 2", week: st + 1, items: r2 },
+          { name: "Final", week: st + 2, items: [bracketBox(fin, ["Loser of round 2, game 1", "Loser of round 2, game 2"], seedOf)] }
+        ], "The loser of every game advances, and the loser of the final is the ultimate loser."));
+      }
+    } else {
+      var q = seeds;
+      var sm = [[q[0], q[3]], [q[1], q[2]]].map(function (p) { return bracketBox(gm(st, p[0]), [p[0] + " (" + seedOf[p[0]] + ")", p[1] + " (" + seedOf[p[1]] + ")"], seedOf); });
+      var ch = bracketBox(finalGame(st + 1, q.slice(0, 4), st, true), ["Winner of semifinal 1", "Winner of semifinal 2"], seedOf);
+      views.push(bracketView("Championship bracket", [
+        { name: "Semifinals", week: st, items: sm },
+        { name: "Championship", week: st + 1, items: [ch] }
+      ]));
+    }
+    return '<div style="display:flex;flex-direction:column;gap:var(--space-8)">' + views.join("") + "</div>";
+  }
+
   /* ---------- Rooting guide ---------- */
   // Zero-centered diverging shading: red below zero, green above, clear at zero.
   // Scaled to the 90th percentile of |delta| (not the max) so the large diagonal
@@ -589,7 +709,7 @@
   }
 
   /* ---------- render + events ---------- */
-  var TAB_VIEWS = { week: tabWeek, stand: tabStand, sched: tabSched, moves: tabMoves, root: tabRoot, fa: tabFA };
+  var TAB_VIEWS = { week: tabWeek, stand: tabStand, sched: tabSched, bracket: tabBracket, moves: tabMoves, root: tabRoot, fa: tabFA };
   function paintTab() {
     $("content").innerHTML = TAB_VIEWS[S.tab]();
     if (S.tab === "fa") paintFA();
@@ -641,6 +761,13 @@
       var games = sched.filter(function (g) { return g.week === S.week; }), cur = selectedGame(games);
       S.game = cur && gameKey(cur) === el.dataset.key ? null : el.dataset.key;
     }
+    else if (a === "open-game") {
+      S.tab = "sched"; S.week = +el.dataset.week; S.game = el.dataset.key;
+      render();
+      var picked = document.querySelector('#content [data-action="pick-game"][aria-pressed="true"]');
+      if (picked) picked.scrollIntoView({ block: "nearest" });
+      return;
+    }
     else if (a === "prev-week") { S.week = Math.max(weeks[0], S.week - 1); S.game = undefined; }
     else if (a === "next-week") { S.week = Math.min(weeks[weeks.length - 1], S.week + 1); S.game = undefined; }
     else if (a === "sort-fa") { var f = toggleSort(el.dataset.key, S.faKey, S.faDir, el.dataset.key === "sleeper_rank" ? "sleeper_rank" : "bye_week"); S.faKey = f.key; S.faDir = f.dir; paintFA(); return; }
@@ -651,7 +778,7 @@
   });
   document.addEventListener("keydown", function (e) {
     var el = e.target;
-    if ((e.key === "Enter" || e.key === " ") && el.getAttribute && el.getAttribute("data-action") === "pick-game") {
+    if ((e.key === "Enter" || e.key === " ") && el.getAttribute && /^(pick|open)-game$/.test(el.getAttribute("data-action"))) {
       e.preventDefault();
       el.click();
     }

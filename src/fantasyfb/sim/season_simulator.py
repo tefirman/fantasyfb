@@ -477,7 +477,10 @@ class SeasonSimulator:
         is the ultimate loser who takes the punishment. The two worst seeds
         get byes, mirroring the playoff bracket upside down: in the first
         round seed 7 meets 10 and seed 8 meets 9, then each bye team (11
-        and 12) meets one of those losers.
+        and 12) meets one of those losers. In a fixed bracket 11 gets the
+        7v10 loser and 12 gets the 8v9 loser. With ``uses_playoff_reseeding``
+        12 gets the better-seeded loser and 11 the other, mirroring how the
+        1 seed draws the worst remaining winner in the playoffs.
 
         Only the team-week scores matter here, not who the platform paired
         them with, so real scores from a platform's own consolation bracket
@@ -505,6 +508,12 @@ class SeasonSimulator:
         (_, l_7_10), (_, l_8_9) = self._play_matchups(
             [(c[0], c[3]), (c[1], c[2])], *params(start), normals
         )
+        if self.settings.get('uses_playoff_reseeding', False):
+            rank = np.argsort(order, axis=1)
+            rows = np.arange(num_sims)
+            swap = rank[rows, l_7_10] < rank[rows, l_8_9]
+            l_7_10, l_8_9 = (np.where(swap, l_8_9, l_7_10),
+                             np.where(swap, l_7_10, l_8_9))
         # Round 2: each bye team meets a round-1 loser.
         (_, semi_1), (_, semi_2) = self._play_matchups(
             [(c[4], l_7_10), (c[5], l_8_9)], *params(start + 1), normals
@@ -515,6 +524,103 @@ class SeasonSimulator:
         )
         counts = np.bincount(ultimate_loser, minlength=len(teams))
         return pd.Series(counts / num_sims, index=teams)
+
+    def actual_seeds(self, schedule_df: pd.DataFrame) -> List[str]:
+        """Team names in playoff seed order, from the real regular season.
+
+        Uses the same ranking as the simulator (wins, then points) on the
+        scores in ``schedule_df``, so it is only meaningful once the regular
+        season is over.
+        """
+        regular = schedule_df[schedule_df['week'] < self.settings['playoff_start_week']]
+        _, order, teams = self._calculate_regular_season_standings(
+            regular,
+            regular[['score_1']].to_numpy(dtype=float).T,
+            regular[['score_2']].to_numpy(dtype=float).T,
+        )
+        return [str(teams[i]) for i in order[0]]
+
+    def many_mile_schedule(self, schedule_df: pd.DataFrame,
+                           me: Optional[str] = None) -> pd.DataFrame:
+        """Replace the platform's consolation games with the Many Mile pairings.
+
+        A platform's own consolation bracket pairs the non-playoff teams
+        differently (winners advance, for one), so its playoff-week games
+        would show the wrong opponent. This keeps the platform's games among
+        playoff teams and swaps every game involving the six Many Mile teams
+        for the real bracket: seeds 7v10 and 8v9 in the first playoff week
+        (11 and 12 have byes), then each bye team against a round 1 loser,
+        then the two losers (with ``uses_playoff_reseeding``, the 12 seed draws
+        the better-seeded round 1 loser). Seeds come from the finished regular season, and
+        later rounds from the real scores of the earlier ones, so a round
+        shows up only once the one before it has been played.
+
+        Args:
+            schedule_df: Cleaned schedule (``week``, ``team_1``, ``team_2``,
+                ``score_1``, ``score_2``), with unplayed weeks zeroed.
+            me: Name of the user's team, to refresh the ``me`` column.
+
+        Returns:
+            The schedule with the Many Mile games swapped in; unchanged when
+            no playoff week is on it yet.
+        """
+        start = self.settings['playoff_start_week']
+        if not (schedule_df['week'] >= start).any():
+            return schedule_df
+        first = self.settings['num_playoff_teams']
+        c = self.actual_seeds(schedule_df)[first:first + 6]
+
+        scores = {}
+        for _, g in schedule_df[schedule_df['week'] >= start].iterrows():
+            scores[(g['week'], g['team_1'])] = float(g['score_1'])
+            scores[(g['week'], g['team_2'])] = float(g['score_2'])
+
+        def play(week, team_a, team_b):
+            """(loser, game row) with a tie going to team_a, as in the sim."""
+            a_wins = scores.get((week, team_a), 0.0) >= scores.get((week, team_b), 0.0)
+            loser = team_b if a_wins else team_a
+            return loser
+
+        games = {start: [(c[0], c[3]), (c[1], c[2])]}
+        played = set(schedule_df['week'])
+        if start + 1 in played:
+            l_7_10 = play(start, c[0], c[3])
+            l_8_9 = play(start, c[1], c[2])
+            if (self.settings.get('uses_playoff_reseeding', False)
+                    and c.index(l_7_10) < c.index(l_8_9)):
+                # The 12 seed draws the better-seeded loser.
+                l_7_10, l_8_9 = l_8_9, l_7_10
+            games[start + 1] = [(c[4], l_7_10), (c[5], l_8_9)]
+            if start + 2 in played:
+                semi_1 = play(start + 1, c[4], l_7_10)
+                semi_2 = play(start + 1, c[5], l_8_9)
+                games[start + 2] = [(semi_1, semi_2)]
+
+        mm_teams = set(c)
+        keep = ~(
+            schedule_df['week'].isin(games)
+            & (schedule_df['team_1'].isin(mm_teams) | schedule_df['team_2'].isin(mm_teams))
+        )
+        rows = []
+        for week, pairs in games.items():
+            if week not in played:
+                continue
+            for a, b in pairs:
+                a, b = sorted((a, b))
+                rows.append({
+                    'week': week, 'team_1': a, 'team_2': b,
+                    'score_1': scores.get((week, a), 0.0),
+                    'score_2': scores.get((week, b), 0.0),
+                })
+        result = pd.concat([schedule_df[keep], pd.DataFrame(rows)], ignore_index=True)
+        if 'me' in schedule_df.columns:
+            if me is not None:
+                result['me'] = (result['team_1'] == me) | (result['team_2'] == me)
+            else:
+                result['me'] = result['me'].fillna(False).astype(bool)
+        return (
+            result.sort_values(['week', 'team_1', 'team_2']).reset_index(drop=True)
+        )
 
     @staticmethod
     def _team_week_params(projections_df: pd.DataFrame, week: int,
