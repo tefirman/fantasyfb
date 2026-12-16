@@ -265,6 +265,9 @@ class StubLeague:
     def live_week_box_score_notice(self):
         return ""
 
+    def playoff_bracket(self):
+        return None
+
 
 def test_build_report_with_stub_league():
     stub = StubLeague()
@@ -314,6 +317,19 @@ def test_build_report_flags_median_game_leagues():
     opts = RunOptions(league_id=LEAGUE_ID, team="Alpha", season=2026)
     assert '"median_win": true' in build_report(opts, league_factory=lambda o: MedianLeague())
     assert '"median_win": false' in build_report(opts, league_factory=lambda o: StubLeague())
+
+
+def test_build_report_includes_the_playoff_bracket():
+    class PlayoffLeague(StubLeague):
+        def playoff_bracket(self):
+            return {"start_week": 15, "num_playoff_teams": 4, "reseed": False,
+                    "many_mile": False, "seeds": ["Alpha", "Bravo"]}
+
+    opts = RunOptions(league_id=LEAGUE_ID, team="Alpha", season=2026)
+    html = build_report(opts, league_factory=lambda o: PlayoffLeague())
+    assert '"start_week": 15' in html
+    # no bracket data before the playoffs
+    assert '"bracket": null' in build_report(opts, league_factory=lambda o: StubLeague())
 
 
 def test_build_report_explains_scott_fish_bowl_odds():
