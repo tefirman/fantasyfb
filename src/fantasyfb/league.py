@@ -555,12 +555,63 @@ class League:
             self.current_week,
             self.my_team_key
         )
+        self.apply_many_mile_pairings()
         if self.settings.get("sfb"):
             # The platform schedules more weeks than count (Sleeper keeps
             # going so lineups can be set through the playoffs).
             self.schedule = self.schedule[
                 self.schedule["week"] < self.settings["playoff_start_week"]
             ].reset_index(drop=True)
+
+    def apply_many_mile_pairings(self):
+        """Swap the platform's consolation games for the Many Mile pairings.
+
+        Does nothing unless the ``many_mile`` setting is on. Called by
+        ``get_schedule``, and again by anything that turns the setting on
+        after the schedule was pulled.
+        """
+        if not self.settings.get("many_mile"):
+            return
+        my_name = next(
+            (t["name"] for t in self.teams if t["team_key"] == self.my_team_key),
+            None,
+        )
+        self.schedule = SeasonSimulator(
+            {
+                "playoff_start_week": self.settings["playoff_start_week"],
+                "num_playoff_teams": self.settings["num_playoff_teams"],
+                "median_win": self.settings.get("median_win", False),
+                "uses_playoff_reseeding": self.settings.get("uses_playoff_reseeding", False),
+            }
+        ).many_mile_schedule(self.schedule, me=my_name)
+
+    def playoff_bracket(self):
+        """What the report needs to draw the playoff brackets, or None.
+
+        None until a playoff week is on the schedule (the regular season is
+        over, so the seeds are real) and for bracket sizes other than 4 or 6.
+        Otherwise a dict with the first playoff week, the number of playoff
+        teams, whether the bracket reseeds, whether the Many Mile is on, and
+        every team in seed order.
+        """
+        start = self.settings["playoff_start_week"]
+        num = self.settings["num_playoff_teams"]
+        if num not in (4, 6) or not (self.schedule["week"] >= start).any():
+            return None
+        simulator = SeasonSimulator(
+            {
+                "playoff_start_week": start,
+                "num_playoff_teams": num,
+                "median_win": self.settings.get("median_win", False),
+            }
+        )
+        return {
+            "start_week": int(start),
+            "num_playoff_teams": int(num),
+            "reseed": bool(self.settings.get("uses_playoff_reseeding", False)),
+            "many_mile": bool(self.settings.get("many_mile", False)),
+            "seeds": simulator.actual_seeds(self.schedule),
+        }
 
     def starters(self, week: int, teams: list = None):
         """
@@ -1235,6 +1286,7 @@ def main():
         )
         for exporter in exporters:
             exporter.export_schedule(schedule_sim)
+            exporter.export_bracket(league.playoff_bracket())
     print(
         standings_sim[
             [

@@ -82,6 +82,7 @@ def _default_league_factory(opts: RunOptions, auth=None):
             league_name, len(league.teams), league.settings["num_playoff_teams"]
         ):
             league.settings["many_mile"] = True
+            league.apply_many_mile_pairings()
         return league
 
     return League(
@@ -192,6 +193,7 @@ def build_report(
     progress("Simulating the season")
     schedule, standings = league.season_sims(True, payouts=payouts)
     exporter.export_schedule(schedule)
+    exporter.export_bracket(league.playoff_bracket())
     exporter.export_standings(standings)
 
     if opts.adds:
