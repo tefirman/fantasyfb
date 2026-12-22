@@ -400,7 +400,12 @@
     });
     return inB.filter(function (g) { return adv.indexOf(g.team_1) >= 0 && adv.indexOf(g.team_2) >= 0; })[0] || (adv.length ? undefined : inB[0]);
   }
-  function bracketBox(g, ph, seedOf) {
+  // opts.loserAdvances: the Many Mile, where the loser moves on, so the bold
+  // and the odds shown are for the team that advances. opts.pin = {team, top}:
+  // a bye team keeps the side of the bracket it started on instead of the
+  // better seed always going on top.
+  function bracketBox(g, ph, seedOf, opts) {
+    opts = opts || {};
     var tag = function (t) { return (seedOf[t] ? '<span style="color:var(--color-neutral-700);font-size:12px">' + seedOf[t] + "&nbsp;</span>" : "") + esc(t); };
     if (!g) {
       return '<div class="card blueprint" style="padding:var(--space-3);gap:4px;border-style:dashed;border-color:var(--color-divider)">' + corners() +
@@ -408,21 +413,25 @@
     }
     // Taken before the reorder below: the Schedule tab keys games alphabetically.
     var key = gameKey(g);
-    if (seedOf[g.team_1] > seedOf[g.team_2]) {
-      // The schedule lists teams alphabetically; a bracket reads better with the better seed on top.
+    var swap = seedOf[g.team_1] > seedOf[g.team_2];
+    if (opts.pin && (g.team_1 === opts.pin.team || g.team_2 === opts.pin.team)) {
+      swap = (g.team_1 === opts.pin.team) !== opts.pin.top;
+    }
+    if (swap) {
+      // The schedule lists teams alphabetically; a bracket reads better with the better seed on top (or a bye team where it started).
       g = { week: g.week, team_1: g.team_2, team_2: g.team_1, win_1: g.win_2, win_2: g.win_1,
             points_avg_1: g.points_avg_2, points_avg_2: g.points_avg_1 };
     }
     var past = g.week < CW, mine = g.team_1 === S.team || g.team_2 === S.team;
     var row = function (t, p, w, lead) {
-      var bold = past ? w : lead;
+      var bold = opts.loserAdvances ? (past ? !w : !lead) : (past ? w : lead);
       return '<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-3);align-items:baseline;font-weight:' + (bold ? 600 : 400) + '">' +
         '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + tag(t) + '</span><span style="font-family:var(--font-heading);font-size:18px">' + fx(p, 1) + "</span></div>";
     };
     return '<div class="card blueprint" data-action="open-game" data-week="' + g.week + '" data-key="' + esc(key) + '" role="button" tabindex="0" title="See projection details" style="padding:var(--space-3);gap:4px;cursor:pointer;border-color:' + (mine ? "var(--color-accent)" : "var(--color-divider)") + '">' + corners() +
       row(g.team_1, g.points_avg_1, g.win_1, g.win_1 >= 0.5) + row(g.team_2, g.points_avg_2, g.win_2, g.win_2 > 0.5) +
       '<div style="font-size:12px;color:var(--color-neutral-700);display:flex;justify-content:space-between"><span>' + (past ? "Final" : "Projected") + "</span>" +
-      (past ? "" : "<span>" + pct(g.win_1) + " / " + pct(g.win_2) + "</span>") + "</div></div>";
+      (past ? "" : opts.loserAdvances ? "<span>" + pct(g.win_2) + " / " + pct(g.win_1) + " to advance</span>" : "<span>" + pct(g.win_1) + " / " + pct(g.win_2) + "</span>") + "</div></div>";
   }
   function bracketBye(team, seed, why) {
     return '<div style="padding:var(--space-3);border:1px dashed var(--color-divider);font-size:13px;color:var(--color-neutral-700)">' +
@@ -462,8 +471,8 @@
       round1 = firstRound({ teams: [s[0], s[1]], html: [bracketBye(s[0], 1, "bye"), bracketBye(s[1], 2, "bye")] }, round1, wc, st);
       var semiA = gm(st + 1, s[0]), semiB = gm(st + 1, s[1]);
       var semis = BR.reseed
-        ? [bracketBox(semiA, ["Seed 1 (" + s[0] + ")", "Lowest remaining seed"], seedOf), bracketBox(semiB, ["Seed 2 (" + s[1] + ")", "Other wild card winner"], seedOf)]
-        : [bracketBox(semiA, ["Seed 1 (" + s[0] + ")", "Winner of 4 v 5"], seedOf), bracketBox(semiB, ["Seed 2 (" + s[1] + ")", "Winner of 3 v 6"], seedOf)];
+        ? [bracketBox(semiA, ["Seed 1 (" + s[0] + ")", "Lowest remaining seed"], seedOf, { pin: { team: s[0], top: true } }), bracketBox(semiB, ["Seed 2 (" + s[1] + ")", "Other wild card winner"], seedOf, { pin: { team: s[1], top: false } })]
+        : [bracketBox(semiA, ["Seed 1 (" + s[0] + ")", "Winner of 4 v 5"], seedOf, { pin: { team: s[0], top: true } }), bracketBox(semiB, ["Seed 2 (" + s[1] + ")", "Winner of 3 v 6"], seedOf, { pin: { team: s[1], top: false } })];
       var final = bracketBox(finalGame(st + 2, s.slice(0, 6), st + 1, true), ["Winner of semifinal 1", "Winner of semifinal 2"], seedOf);
       views.push(bracketView("Championship bracket", [
         { name: "Wild card", week: st, items: round1 },
@@ -473,17 +482,18 @@
       if (BR.many_mile) {
         var c = seeds.slice(6, 12);
         var mp = [[c[0], c[3]], [c[1], c[2]]];
-        var r1 = mp.map(function (p) { return bracketBox(gm(st, p[0]), [p[0] + " (" + seedOf[p[0]] + ")", p[1] + " (" + seedOf[p[1]] + ")"], seedOf); });
+        var mm = { loserAdvances: true };
+        var r1 = mp.map(function (p) { return bracketBox(gm(st, p[0]), [p[0] + " (" + seedOf[p[0]] + ")", p[1] + " (" + seedOf[p[1]] + ")"], seedOf, mm); });
         r1 = firstRound({ teams: [c[4], c[5]], html: [bracketBye(c[4], 11, "bye"), bracketBye(c[5], 12, "bye")] }, r1, mp, st);
         var r2 = [
-          bracketBox(gm(st + 1, c[4]), [c[4] + " (11)", BR.reseed ? "Other round 1 loser" : "Loser of 7 v 10"], seedOf),
-          bracketBox(gm(st + 1, c[5]), [c[5] + " (12)", BR.reseed ? "Best-seeded round 1 loser" : "Loser of 8 v 9"], seedOf)
+          bracketBox(gm(st + 1, c[4]), [c[4] + " (11)", BR.reseed ? "Other round 1 loser" : "Loser of 7 v 10"], seedOf, { loserAdvances: true, pin: { team: c[4], top: true } }),
+          bracketBox(gm(st + 1, c[5]), [c[5] + " (12)", BR.reseed ? "Best-seeded round 1 loser" : "Loser of 8 v 9"], seedOf, { loserAdvances: true, pin: { team: c[5], top: false } })
         ];
         var fin = finalGame(st + 2, c, st + 1, false);
         views.push(bracketView("Many Mile bracket", [
           { name: "Round 1", week: st, items: r1 },
           { name: "Round 2", week: st + 1, items: r2 },
-          { name: "Final", week: st + 2, items: [bracketBox(fin, ["Loser of round 2, game 1", "Loser of round 2, game 2"], seedOf)] }
+          { name: "Final", week: st + 2, items: [bracketBox(fin, ["Loser of round 2, game 1", "Loser of round 2, game 2"], seedOf, mm)] }
         ], "The loser of every game advances, and the loser of the final is the ultimate loser."));
       }
     } else {
