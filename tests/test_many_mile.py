@@ -261,3 +261,42 @@ class TestReseeding:
         wk = out[(out.week == START + 1) & (out.team_1.isin(["T11", "T5", "T7", "T9", "T1", "T3"]))]
         games = {tuple(r) for r in wk[["team_1", "team_2"]].to_numpy()}
         assert expected <= games
+
+
+def test_unplayed_round_does_not_advance_anyone():
+    """Weeks from the current one on arrive zeroed; those zeros are not ties."""
+    teams = [f"T{i:02d}" for i in range(12)]
+    rows = [dict(week=1, team_1=teams[i], team_2=teams[11 - i],
+                 score_1=200.0 - i, score_2=100.0 - (11 - i)) for i in range(6)]
+    scores = {15: {teams[6]: 100, teams[9]: 90, teams[7]: 80, teams[8]: 95}}
+    for week, pairs in {15: [(6, 9), (7, 8)], 16: [(10, 9), (11, 7)], 17: [(10, 11)]}.items():
+        for a, b in pairs:
+            sc = scores.get(week, {})
+            rows.append(dict(week=week, team_1=teams[a], team_2=teams[b],
+                             score_1=float(sc.get(teams[a], 0)), score_2=float(sc.get(teams[b], 0))))
+    sim = SeasonSimulator({"playoff_start_week": 15, "num_playoff_teams": 6})
+    out = sim.many_mile_schedule(pd.DataFrame(rows))
+    wk16 = out[out.week == 16]
+    assert {frozenset(r) for r in zip(wk16.team_1, wk16.team_2)} == {
+        frozenset((teams[10], teams[9])), frozenset((teams[11], teams[7]))}
+    # Week 16 hasn't been scored, so nobody has advanced to the final yet.
+    assert out[out.week == 17].empty
+
+
+def test_bye_team_scores_come_from_team_scores():
+    """The platform's consolation byes leave seeds 7 and 8 with no game and no score."""
+    teams = [f"T{i:02d}" for i in range(12)]
+    rows = [dict(week=1, team_1=teams[i], team_2=teams[11 - i],
+                 score_1=200.0 - i, score_2=100.0 - (11 - i)) for i in range(6)]
+    # Week 15 on the platform: T08 and T09 (and T10 v T11) played; T06 and T07 had byes.
+    rows += [dict(week=15, team_1=teams[8], team_2=teams[9], score_1=95.0, score_2=90.0),
+             dict(week=15, team_1=teams[10], team_2=teams[11], score_1=70.0, score_2=60.0),
+             dict(week=16, team_1=teams[6], team_2=teams[7], score_1=0.0, score_2=0.0)]
+    sched = pd.DataFrame(rows)
+    sim = SeasonSimulator({"playoff_start_week": 15, "num_playoff_teams": 6})
+    assert (15, teams[6]) in sim.many_mile_missing_scores(sched, 15)
+    out = sim.many_mile_schedule(sched, team_scores={(15, teams[6]): 130.0, (15, teams[7]): 80.0})
+    wk16 = out[out.week == 16]
+    # T06 (130) beats T09 (90), T07 (80) loses to T08 (95): T09 and T07 advance.
+    assert {frozenset(r) for r in zip(wk16.team_1, wk16.team_2)} == {
+        frozenset((teams[10], teams[9])), frozenset((teams[11], teams[7]))}

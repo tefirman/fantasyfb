@@ -540,8 +540,29 @@ class SeasonSimulator:
         )
         return [str(teams[i]) for i in order[0]]
 
+    def many_mile_missing_scores(self, schedule_df: pd.DataFrame,
+                                 through_week: int) -> List[Tuple[int, str]]:
+        """``(week, team)`` pairs a Many Mile team has no schedule score for.
+
+        A platform's own consolation bracket gives some of these teams a bye
+        (Yahoo byes the top two consolation seeds in round 1), so there is no
+        game for them in the schedule even though they played. Only weeks
+        from the first playoff week through ``through_week`` are listed.
+        """
+        start = self.settings['playoff_start_week']
+        first = self.settings['num_playoff_teams']
+        c = self.actual_seeds(schedule_df)[first:first + 6]
+        have = set()
+        for _, g in schedule_df.iterrows():
+            have.add((g['week'], g['team_1']))
+            have.add((g['week'], g['team_2']))
+        return [(w, t) for w in range(start, min(through_week, start + 2) + 1)
+                for t in c if (w, t) not in have]
+
     def many_mile_schedule(self, schedule_df: pd.DataFrame,
-                           me: Optional[str] = None) -> pd.DataFrame:
+                           me: Optional[str] = None,
+                           team_scores: Optional[Dict[Tuple[int, str], float]] = None
+                           ) -> pd.DataFrame:
         """Replace the platform's consolation games with the Many Mile pairings.
 
         A platform's own consolation bracket pairs the non-playoff teams
@@ -559,6 +580,10 @@ class SeasonSimulator:
             schedule_df: Cleaned schedule (``week``, ``team_1``, ``team_2``,
                 ``score_1``, ``score_2``), with unplayed weeks zeroed.
             me: Name of the user's team, to refresh the ``me`` column.
+            team_scores: Optional ``{(week, team): points}`` for teams the
+                platform scheduled no game for that week (see
+                ``many_mile_missing_scores``). Without them such a team
+                reads as having scored 0.
 
         Returns:
             The schedule with the Many Mile games swapped in; unchanged when
@@ -574,6 +599,8 @@ class SeasonSimulator:
         for _, g in schedule_df[schedule_df['week'] >= start].iterrows():
             scores[(g['week'], g['team_1'])] = float(g['score_1'])
             scores[(g['week'], g['team_2'])] = float(g['score_2'])
+        for key, points in (team_scores or {}).items():
+            scores.setdefault(key, float(points))
 
         def play(week, team_a, team_b):
             """(loser, game row) with a tie going to team_a, as in the sim."""
@@ -583,7 +610,18 @@ class SeasonSimulator:
 
         games = {start: [(c[0], c[3]), (c[1], c[2])]}
         played = set(schedule_df['week'])
-        if start + 1 in played:
+        # The schedule zeroes every week from the current one on, so a week
+        # with no score at all is unplayed (or still in progress), not a set
+        # of ties. Advancing on those zeros would pick the wrong teams (a tie
+        # goes to team_a, which sends the winners ahead), so a round is only
+        # built from a week that has real scores.
+        decided = set(
+            schedule_df.loc[
+                (schedule_df['score_1'].astype(float) > 0)
+                | (schedule_df['score_2'].astype(float) > 0), 'week'
+            ]
+        ) | {w for (w, _), v in (team_scores or {}).items() if v > 0}
+        if start in decided and start + 1 in played:
             l_7_10 = play(start, c[0], c[3])
             l_8_9 = play(start, c[1], c[2])
             if (self.settings.get('uses_playoff_reseeding', False)
@@ -591,14 +629,14 @@ class SeasonSimulator:
                 # The 12 seed draws the better-seeded loser.
                 l_7_10, l_8_9 = l_8_9, l_7_10
             games[start + 1] = [(c[4], l_7_10), (c[5], l_8_9)]
-            if start + 2 in played:
+            if start + 1 in decided and start + 2 in played:
                 semi_1 = play(start + 1, c[4], l_7_10)
                 semi_2 = play(start + 1, c[5], l_8_9)
                 games[start + 2] = [(semi_1, semi_2)]
 
         mm_teams = set(c)
         keep = ~(
-            schedule_df['week'].isin(games)
+            schedule_df['week'].isin([start, start + 1, start + 2])
             & (schedule_df['team_1'].isin(mm_teams) | schedule_df['team_2'].isin(mm_teams))
         )
         rows = []

@@ -78,6 +78,14 @@ class FantasyPlatformClient(ABC):
             backends with no ownership-percentage concept (e.g. Sleeper).
         """
 
+    def get_team_week_points(self, team_key: str, week: int) -> Optional[float]:
+        """Points a team scored in a finished ``week``, or None if unknown.
+
+        Used for teams the schedule has no game for that week (a bye in the
+        platform's own consolation bracket).
+        """
+        return None
+
     @abstractmethod
     def get_my_team_key(self) -> Optional[str]:
         """team_key of the team this client is scoped to, if known."""
