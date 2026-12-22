@@ -177,8 +177,11 @@ def _simulate_remaining_rounds(data, field, start_round, num_sims, playoff_reps,
     alive[where] = True
     average = np.zeros(len(teams))
     average[where] = field.avg.to_numpy(dtype=float)
-    # The rounds score total / (weeks played), so seed the total from the average.
-    total = np.tile(average * (rules.regular_season_weeks + start_round), (num_sims, 1))
+    # The round pages list the average already scaled by that round's weight (half of it from the
+    # quarters on), while the rounds score weight * total / (weeks played), so undo the weight here
+    # or it gets applied twice. The total is seeded from the resulting season average.
+    season_average = average / rules.average_weights[start_round]
+    total = np.tile(season_average * (rules.regular_season_weeks + start_round), (num_sims, 1))
     qualified = np.tile(alive, (num_sims, 1))
 
     def draws(prng, r):

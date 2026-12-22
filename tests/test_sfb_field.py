@@ -369,3 +369,18 @@ def test_simulate_field_with_a_known_field_only_plays_the_remaining_rounds():
     assert odds.reach_r2.sum() == pytest.approx(2.0)  # the field of 4 cuts to 2
     with pytest.raises(ValueError, match="missing"):
         simulate_field(data, rules=TINY, field=field.assign(roster_id=[1, 4, 2, 99]))
+
+
+def test_simulate_field_treats_a_later_round_average_as_already_weighted():
+    """The round pages list the average after its weight (0.5 in r2), so it is added to the score as listed.
+
+    Team A (mean 100) carries 120 and team B (mean 130) carries 60 into r2, so A leads by 30 points
+    on average and wins about 86% of the time. Weighting the listed carry again would leave them
+    level (60 + 100 against 30 + 130).
+    """
+    data = make_field()
+    field = pd.DataFrame({"league_id": ["L0", "L0"], "roster_id": [1, 4], "avg": [120.0, 60.0]})
+    result = simulate_field(data, num_sims=4000, playoff_reps=1, rules=TINY, field=field, start_round=1)
+    odds = result.teams.set_index(["league_id", "roster_id"])
+    assert odds.loc[("L0", 1), "win"] > 0.75
+    assert odds.win.sum() == pytest.approx(1.0)
