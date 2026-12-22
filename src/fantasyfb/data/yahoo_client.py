@@ -539,6 +539,17 @@ class YahooFantasyClient(FantasyPlatformClient):
             points.update(parse_roster_points(response))
         return pd.Series(points, dtype=float, name="points")
 
+    def get_team_week_points(self, team_key: str, week: int) -> Optional[float]:
+        """Points ``team_key`` scored in ``week`` (None if Yahoo has none)."""
+        if not self.lg:
+            raise ValueError("Must connect to league first")
+        self.refresh_oauth()
+        response = self.lg.yhandler.get(f"team/{team_key}/stats;type=week;week={week}")
+        try:
+            return float(response["fantasy_content"]["team"][1]["team_points"]["total"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+
     def get_roster_percentages(self, players_df: pd.DataFrame, chunk_size: int = 25) -> pd.DataFrame:
         """
         Get roster percentages for players.

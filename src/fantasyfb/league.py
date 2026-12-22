@@ -576,14 +576,33 @@ class League:
             (t["name"] for t in self.teams if t["team_key"] == self.my_team_key),
             None,
         )
-        self.schedule = SeasonSimulator(
+        simulator = SeasonSimulator(
             {
                 "playoff_start_week": self.settings["playoff_start_week"],
                 "num_playoff_teams": self.settings["num_playoff_teams"],
                 "median_win": self.settings.get("median_win", False),
                 "uses_playoff_reseeding": self.settings.get("uses_playoff_reseeding", False),
             }
-        ).many_mile_schedule(self.schedule, me=my_name)
+        )
+        # Teams the platform byes in its own consolation bracket have no
+        # schedule game, so ask the platform for what they scored.
+        team_scores = {}
+        if (self.schedule["week"] >= self.settings["playoff_start_week"]).any():
+            keys = {t["name"]: t["team_key"] for t in self.teams}
+            missing = simulator.many_mile_missing_scores(
+                self.schedule, self.current_week - 1
+            )
+            for week, team in missing:
+                try:
+                    points = self.client.get_team_week_points(keys[team], week)
+                except Exception as exc:
+                    warnings.warn(f"Couldn't get {team}'s week {week} score: {exc}")
+                    points = None
+                if points is not None:
+                    team_scores[(week, team)] = points
+        self.schedule = simulator.many_mile_schedule(
+            self.schedule, me=my_name, team_scores=team_scores
+        )
 
     def playoff_bracket(self):
         """What the report needs to draw the playoff brackets, or None.
