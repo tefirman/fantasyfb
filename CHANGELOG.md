@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.15.0] — 2026-12-24
+## [0.15.0] — 2026-12-25
 
 The Many Mile consolation bracket returns as an opt-in setting, with a Playoffs tab in the HTML report and a fix to SFB playoff odds.
 
